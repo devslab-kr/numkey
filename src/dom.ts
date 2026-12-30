@@ -32,7 +32,6 @@
 import {
   caretIndex,
   clamp,
-  countSignificant,
   finalize,
   format,
   parse,
@@ -45,10 +44,28 @@ const SELECTOR = 'input[data-numkey]'
 
 const unbinders = new WeakMap<HTMLInputElement, () => void>()
 
+/** What `getValue`/`setValue` need from a live binding. */
+interface Binding {
+  /** The options the binding formats with (explicit, or read from attributes). */
+  resolve: () => NumkeyOptions
+  /** Refresh the hidden canonical input and the Korean reading. */
+  sync: (o: NumkeyOptions) => void
+}
+
+const bindings = new WeakMap<HTMLInputElement, Binding>()
+
+/** Explicit options, else those of the binding, else the attributes. */
+function effectiveOptions(
+  el: HTMLInputElement,
+  opts?: NumkeyOptions
+): NumkeyOptions {
+  return opts ?? bindings.get(el)?.resolve() ?? optionsFromElement(el)
+}
+
 /**
  * `data-numkey-group` value → the `group` option. A single number is uniform
  * grouping ("4" for 만-style); a `primary,secondary` pair is non-uniform
- * ("3,2" for the Indian lakh system).
+ * ("3,2" for the Indian lakh system). "0" turns grouping off.
  */
 function parseGroupAttr(value: string): number | [number, number] {
   const parts = value.split(',').map((n) => parseInt(n.trim(), 10))
@@ -56,7 +73,7 @@ function parseGroupAttr(value: string): number | [number, number] {
   if (primary === undefined || Number.isNaN(primary)) return 3
   const secondary = parts[1]
   if (parts.length < 2 || secondary === undefined || Number.isNaN(secondary)) {
-    return primary || 3
+    return primary
   }
   return [primary, secondary]
 }
@@ -101,10 +118,38 @@ function setCaret(el: HTMLInputElement, pos: number): void {
 }
 
 /**
- * Reformat an input's value in place, preserving the caret (significant
- * chars before the caret are counted in the old value and the caret lands
- * after the same count in the new display). Returns whether the value
- * changed — the building block the bind layer and framework adapters share.
+ * Where the caret belongs in `display` after `raw` was reformatted into it.
+ *
+ * Counting raw chars is not enough, because `parse` also adds and removes
+ * some: "." becomes "0.", "01" becomes "1", and "(5)" becomes "-5". So the
+ * text before the caret is parsed on its own, and the caret goes after as
+ * many significant chars as that yields.
+ */
+export function caretAfterReformat(
+  raw: string,
+  caret: number,
+  display: string,
+  opts?: NumkeyOptions
+): number {
+  const whole = parse(raw, opts)
+  const before = parse(raw.slice(0, caret), opts)
+  // Deleting the "1" of "1.50" fills in a zero. Stay behind it, or the next
+  // digit would land in front of it: "2" must give 2.50, not 20.50.
+  if (/^-?$/.test(before) && /^-?0/.test(whole)) {
+    return caretIndex(display, whole.indexOf('0') + 1, opts)
+  }
+  let count = before.length
+  // a zero typed in front of other digits is a leading zero and was dropped
+  if (/^-?0$/.test(before) && !/^-?0/.test(whole)) count--
+  // an accounting negative gains its minus only once the parens close
+  if (count > 0 && whole.startsWith('-') && !before.startsWith('-')) count++
+  return caretIndex(display, count, opts)
+}
+
+/**
+ * Reformat an input's value in place, preserving the caret (see
+ * `caretAfterReformat`). Returns whether the value changed — the building
+ * block the bind layer and framework adapters share.
  */
 export function applyToInput(
   el: HTMLInputElement,
@@ -116,7 +161,7 @@ export function applyToInput(
   const caret = getCaret(el)
   el.value = display
   if (caret !== null) {
-    setCaret(el, caretIndex(display, countSignificant(raw.slice(0, caret), opts), opts))
+    setCaret(el, caretAfterReformat(raw, caret, display, opts))
   }
   return true
 }
@@ -163,18 +208,23 @@ export function adjustDeleteCaret(
   }
 }
 
-/**
- * Clamp a canonical value to the field's `decimals` budget ("1.5" → "1" on
- * an integer field). Needed after `fromKorean`, which can yield fractions
- * the field itself would never allow.
- */
-function constrain(canonical: string, o: NumkeyOptions): string {
+/** Cut a canonical value to the fraction digits the field allows. */
+function cutFraction(canonical: string, o: NumkeyOptions): string {
   const point = canonical.indexOf('.')
   if (point === -1) return canonical
   const decimals = o.decimals ?? 0
   if (decimals <= 0) return canonical.slice(0, point) || '0'
   const cut = canonical.slice(0, point + 1 + decimals)
   return cut.endsWith('.') ? cut.slice(0, -1) : cut
+}
+
+/**
+ * Hold a `fromKorean` result to what the field allows: no minus unless
+ * `negative`, and no more fraction digits than `decimals` ("1.5" → "1" on an
+ * integer field). Typed digits get the same treatment from `parse`.
+ */
+function constrain(value: string, o: NumkeyOptions): string {
+  return cutFraction(o.negative ? value : value.replace(/^-/, ''), o)
 }
 
 /**
@@ -191,13 +241,16 @@ function isKoreanDraftValue(value: string, o: NumkeyOptions): boolean {
 
 /** Canonical value of a raw display value under the given options. */
 function canonicalOf(value: string, o: NumkeyOptions): string {
-  if (isKoreanDraftValue(value, o)) return constrain(fromKorean(value), o)
+  if (isKoreanDraftValue(value, o)) return finalize(constrain(fromKorean(value), o))
   return finalize(parse(value, o))
 }
 
-/** The canonical (unformatted, settled) value of a bound input. */
+/**
+ * The canonical (unformatted, settled) value of a bound input. Without
+ * `opts`, the options the element was bound with apply.
+ */
 export function getValue(el: HTMLInputElement, opts?: NumkeyOptions): string {
-  return canonicalOf(el.value, opts ?? optionsFromElement(el))
+  return canonicalOf(el.value, effectiveOptions(el, opts))
 }
 
 /**
@@ -205,14 +258,20 @@ export function getValue(el: HTMLInputElement, opts?: NumkeyOptions): string {
  * of `getValue`. Use this for programmatic updates (loading a record,
  * switching display options): assigning a canonical string to `el.value`
  * directly would show it unformatted, and re-parsing it under a non-`.`
- * decimal mark would corrupt it.
+ * decimal mark would corrupt it. On a bound input the hidden canonical input
+ * (`data-numkey-name`) and the Korean reading follow along. No event fires.
+ *
+ * Fraction digits beyond `decimals` are cut, like typed ones. Left in the
+ * display, "5000.00" on an integer field would read back as 500000.
  */
 export function setValue(
   el: HTMLInputElement,
   canonical: string,
   opts?: NumkeyOptions
 ): void {
-  el.value = format(finalize(canonical), opts ?? optionsFromElement(el))
+  const o = effectiveOptions(el, opts)
+  el.value = format(finalize(cutFraction(canonical, o)), o)
+  bindings.get(el)?.sync(o)
 }
 
 export interface BindOptions {
@@ -302,7 +361,7 @@ export function bind(
   const settle = (o: NumkeyOptions): void => {
     const before = el.value
     if (isKoreanDraftValue(el.value, o)) {
-      el.value = format(clamp(constrain(fromKorean(el.value), o), o), o)
+      el.value = format(clamp(canonicalOf(el.value, o), o), o)
     } else {
       finalizeInput(el, o)
     }
@@ -339,6 +398,16 @@ export function bind(
     if (!composing) adjustDeleteCaret(el, e.key, resolve())
   }
 
+  // form.reset() puts the raw default value back without an input event. The
+  // reset event fires BEFORE the fields change, hence the timeout.
+  const form = el.form
+  const onReset = (e: Event): void => {
+    setTimeout(() => {
+      if (!e.defaultPrevented && unbinders.get(el) === unbind) settle(resolve())
+    })
+  }
+
+  form?.addEventListener('reset', onReset)
   el.addEventListener('compositionstart', onCompositionStart)
   el.addEventListener('compositionend', onCompositionEnd)
   el.addEventListener('input', onInput)
@@ -346,6 +415,7 @@ export function bind(
   el.addEventListener('keydown', onKeyDown)
 
   const unbind = (): void => {
+    form?.removeEventListener('reset', onReset)
     el.removeEventListener('compositionstart', onCompositionStart)
     el.removeEventListener('compositionend', onCompositionEnd)
     el.removeEventListener('input', onInput)
@@ -354,8 +424,10 @@ export function bind(
     if (koreanCreated) koreanTarget?.remove()
     hidden?.remove()
     unbinders.delete(el)
+    bindings.delete(el)
   }
   unbinders.set(el, unbind)
+  bindings.set(el, { resolve, sync: syncExtras })
   return unbind
 }
 

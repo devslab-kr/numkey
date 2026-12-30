@@ -1,5 +1,63 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **Typing the decimal mark first no longer scrambles the number.** In a
+  decimal field `.5` became `5.`, because the caret landed in front of the mark
+  after the `0` was filled in. It now reads `0.5`. Replacing the `1` of `1.50`
+  with `2` gives `2.50`, not `20.50`. The caret is also right after typing a
+  leading zero in front of a number and after pasting `(1,234)`.
+  Applies to `bind` and to the React and Vue components.
+  / 소수 필드에서 소수점부터 입력하면 `.5`가 `5.`로 바뀌던 문제를 고쳤습니다.
+  커서가 채워진 `0`과 소수점 사이에 놓이던 것이 원인입니다. `1.50`의 `1`을
+  지우고 `2`를 입력해도 `20.50`이 아니라 `2.50`이 됩니다.
+- **`fromKorean` is exact.** `1.15억` gave `114999999.99999999`, and an integer
+  field settled on `114,999,999`. The amount is now computed on decimal digits
+  instead of floating point, at any size. A full-width point (`１．５억`) is read
+  as a decimal point instead of being dropped.
+  / `fromKorean`이 부동소수점 대신 십진 자릿수로 계산합니다. `1.15억`은 이제
+  정확히 `115000000`입니다. 전각 소수점(`１．５억`)도 소수점으로 읽습니다.
+- `data-numkey-group="0"` turns grouping off, as `group: 0` already did.
+  / `data-numkey-group="0"`이 `group: 0`처럼 구분자를 끕니다.
+- Korean shorthand obeys `negative`: on a positive-only field `-3만` settles to
+  `30,000` and posts `30000`, not `-30000`.
+  / 한글 축약 입력도 `negative` 옵션을 따릅니다. 양수 전용 필드에서 `-3만`은
+  `30,000`이 됩니다.
+- **`setValue` refreshes the hidden canonical input and the Korean reading** of
+  a bound field, so a form submitted right after it no longer posts the previous
+  amount. `form.reset()` is followed too.
+  / `setValue`와 `form.reset()` 뒤에 hidden 정식 값과 한글 병기가 이전 금액으로
+  남아 그대로 전송되던 문제를 고쳤습니다.
+- `setValue` cuts fraction digits beyond `decimals`. `5000.00` on an integer
+  field used to be shown as `5,000.00` and read back as `500000`.
+  / `setValue`가 `decimals`를 넘는 소수 자리를 버립니다. 정수 필드에 `5000.00`을
+  넣으면 `5,000.00`으로 표시되고 `500000`으로 읽히던 문제를 고쳤습니다.
+- **Decimals can be typed under Arabic and Persian locales.** `.` was dropped
+  (`1.5` became `15`), and so were native digits. Arabic-Indic and Persian
+  digits and `٫` are now read in every field, and `.` works as the decimal mark
+  where the display uses `٫`.
+  / 아랍어와 페르시아어 로케일에서 소수를 입력할 수 있습니다. 해당 숫자와 `٫`를
+  읽고, `٫`를 표시하는 필드는 `.`도 소수점으로 받습니다.
+- `-0` settles to `0`, and a `min` / `max` of 22 digits or more given as a string
+  is no longer returned as `1e+21`.
+  / `-0`은 `0`으로 정리되고, 문자열로 준 22자리 이상의 `min` / `max`가 `1e+21`
+  꼴로 나오지 않습니다.
+
+### Changed
+
+- `getValue` / `setValue` without `opts` use the options the element was bound
+  with, and fall back to the `data-numkey*` attributes. Before, options passed to
+  `bind(el, opts)` were ignored here. Explicit `opts` still win.
+  / `getValue` / `setValue`에서 `opts`를 생략하면 `bind`에 준 옵션을 쓰고, 없으면
+  속성을 읽습니다.
+- When only one of `separator` / `decimalPoint` is set and it equals the other's
+  default, the other one moves: `{ decimalPoint: ',' }` alone shows `1.234,5`
+  instead of the unreadable `1,234,5`.
+  / `separator`와 `decimalPoint` 중 하나만 지정해 둘이 겹치면 나머지가 바뀝니다.
+  `{ decimalPoint: ',' }`만 주면 `1.234,5`로 표시됩니다.
+
 ## 0.7.1 (2026-11-09)
 
 Republish — no code changes. npm releases now go through Trusted Publishing

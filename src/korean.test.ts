@@ -60,6 +60,30 @@ describe('fromKorean — shorthand entry → canonical', () => {
     expect(fromKorean('2.35억')).toBe('235000000')
   })
 
+  it('is exact for decimal units, with no floating-point residue', () => {
+    expect(fromKorean('1.15억')).toBe('115000000')
+    expect(fromKorean('2.01억')).toBe('201000000')
+    expect(fromKorean('8.2억')).toBe('820000000')
+    expect(fromKorean('1.1억')).toBe('110000000')
+    expect(fromKorean('1.005조')).toBe('1005000000000')
+    expect(fromKorean('0.1만0.2')).toBe('1000.2')
+    // every two-decimal 억 amount, against integer arithmetic
+    for (let n = 1; n < 1000; n++) {
+      const text = `${Math.floor(n / 100)}.${String(n % 100).padStart(2, '0')}억`
+      expect(fromKorean(text)).toBe(String(n * 1000000))
+    }
+  })
+
+  it('is exact beyond the safe-integer range, carries included', () => {
+    expect(fromKorean('9999경9999조9999억9999만9999')).toBe('99999999999999999999')
+    expect(fromKorean('9천9백9십9만12345')).toBe('100002345')
+    expect(fromKorean('1234567경')).toBe('12345670000000000000000')
+  })
+
+  it('reads a full-width decimal point', () => {
+    expect(fromKorean('１．５억')).toBe('150000000')
+  })
+
   it('parses full Hangul digits', () => {
     expect(fromKorean('삼만오천')).toBe('35000')
     expect(fromKorean('삼십오만')).toBe('350000')

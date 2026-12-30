@@ -113,6 +113,8 @@ export function resolveOptions(opts?: NumkeyOptions): Resolved {
   let separator = opts?.separator
   let decimalPoint = opts?.decimalPoint
   let group = opts?.group
+  const ownPoint = decimalPoint !== undefined
+  const ownSeparator = separator !== undefined
   if (
     opts?.locale &&
     (separator === undefined || decimalPoint === undefined || group === undefined)
@@ -122,17 +124,37 @@ export function resolveOptions(opts?: NumkeyOptions): Resolved {
     decimalPoint ??= derived.decimalPoint
     group ??= derived.group
   }
+  separator ??= ','
+  decimalPoint ??= '.'
+  // One mark cannot do both jobs ("1,234,5" reads back as 1.2). When only one
+  // of the two was given and it collides with the other's default, the default
+  // yields: `decimalPoint: ','` alone means `1.234,5`.
+  if (separator === decimalPoint) {
+    if (ownPoint && !ownSeparator) separator = decimalPoint === ',' ? '.' : ','
+    else if (ownSeparator && !ownPoint) decimalPoint = separator === '.' ? ',' : '.'
+  }
   return {
     decimals: opts?.decimals ?? 0,
     negative: opts?.negative ?? false,
     group: group ?? 3,
-    separator: separator ?? ',',
-    decimalPoint: decimalPoint ?? '.',
+    separator,
+    decimalPoint,
     locale: opts?.locale ?? '',
     koreanEntry: opts?.koreanEntry ?? false,
     min: opts?.min ?? '',
     max: opts?.max ?? ''
   }
+}
+
+/**
+ * A bound in canonical form. `Number` settles spellings such as "007", but
+ * past 1e21 it prints an exponent, which is not a canonical value, so a bound
+ * written out in plain digits is returned as written.
+ */
+function boundValue(bound: string | number): string {
+  const text = String(Number(bound))
+  const plain = String(bound).trim()
+  return text.includes('e') && /^-?\d+(\.\d+)?$/.test(plain) ? plain : text
 }
 
 /**
@@ -147,16 +169,29 @@ export function clamp(canonical: string, opts?: NumkeyOptions): string {
   const o = resolveOptions(opts)
   const n = Number(canonical)
   if (Number.isNaN(n)) return canonical
-  if (o.min !== '' && n < Number(o.min)) return String(Number(o.min))
-  if (o.max !== '' && n > Number(o.max)) return String(Number(o.max))
+  if (o.min !== '' && n < Number(o.min)) return boundValue(o.min)
+  if (o.max !== '' && n > Number(o.max)) return boundValue(o.max)
   return canonical
 }
 
-/** Full-width digits/signs (Korean and Japanese IMEs emit these) → ASCII. */
+/** The Arabic decimal mark U+066B. It has no other meaning in a number. */
+const ARABIC_POINT = '\u066b'
+
+/**
+ * Full-width digits/signs (Korean and Japanese IMEs emit these) and
+ * Arabic-Indic/Persian digits → ASCII.
+ */
 function normalizeChar(ch: string): string {
   const code = ch.charCodeAt(0)
   if (code >= 0xff10 && code <= 0xff19) {
     return String.fromCharCode(code - 0xff10 + 48)
+  }
+  // Arabic-Indic U+0660..0669, Persian/Urdu U+06F0..06F9
+  if (code >= 0x0660 && code <= 0x0669) {
+    return String.fromCharCode(code - 0x0660 + 48)
+  }
+  if (code >= 0x06f0 && code <= 0x06f9) {
+    return String.fromCharCode(code - 0x06f0 + 48)
   }
   if (ch === '．') return '.'
   if (ch === '，') return ','
@@ -168,6 +203,17 @@ function normalizeChar(ch: string): string {
 
 function isDigit(ch: string): boolean {
   return ch >= '0' && ch <= '9'
+}
+
+/**
+ * Whether a (normalized) character is the decimal mark of the field. Besides
+ * the configured mark, the Arabic mark always counts, and a field that
+ * displays the Arabic mark also takes ".", because Latin keyboards and most
+ * numeric keypads have no key for U+066B.
+ */
+function isDecimalMark(ch: string, o: Resolved): boolean {
+  if (ch === o.decimalPoint || ch === ARABIC_POINT) return true
+  return ch === '.' && o.decimalPoint === ARABIC_POINT
 }
 
 /**
@@ -214,7 +260,7 @@ export function parse(input: string, opts?: NumkeyOptions): string {
       seenAny = true
       if (seenPoint) fracPart += ch
       else intPart += ch
-    } else if (ch === o.decimalPoint && o.decimals > 0 && !seenPoint) {
+    } else if (isDecimalMark(ch, o) && o.decimals > 0 && !seenPoint) {
       seenAny = true
       seenPoint = true
     } else if (ch === '-' && o.negative && !seenAny && !neg) {
@@ -284,11 +330,11 @@ export function format(canonical: string, opts?: NumkeyOptions): string {
   return out
 }
 
-/** Settle transient typing states: "1234." → "1234", "-" → "". */
+/** Settle transient typing states: "1234." → "1234", "-" → "", "-0" → "0". */
 export function finalize(canonical: string): string {
   if (canonical === '-') return ''
-  if (canonical.endsWith('.')) return canonical.slice(0, -1)
-  return canonical
+  const settled = canonical.endsWith('.') ? canonical.slice(0, -1) : canonical
+  return /^-0+(\.0*)?$/.test(settled) ? settled.slice(1) : settled
 }
 
 /**
@@ -301,7 +347,7 @@ function isSignificant(raw: string, o: Resolved): boolean {
   const ch = normalizeChar(raw)
   if (isDigit(ch)) return true
   if (ch === '-') return o.negative
-  if (ch === o.decimalPoint) return o.decimals > 0
+  if (isDecimalMark(ch, o)) return o.decimals > 0
   return false
 }
 

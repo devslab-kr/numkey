@@ -152,6 +152,43 @@ describe('format — canonical → display', () => {
   })
 })
 
+describe('Arabic-script digits and decimal mark', () => {
+  // the marks ar-EG and fa-IR derive, spelled out so ICU data cannot matter
+  const arabic = { decimals: 2, separator: '\u066c', decimalPoint: '\u066b' }
+
+  it('takes "." as the decimal mark where the display uses U+066B', () => {
+    expect(parse('1.5', arabic)).toBe('1.5')
+    expect(parse('1,234.5', arabic)).toBe('1234.5')
+    expect(parse('1\u066c234\u066b5', arabic)).toBe('1234.5')
+  })
+
+  it('reads Arabic-Indic and Persian digits', () => {
+    expect(parse('\u0661\u0662\u0663\u066b\u0665', arabic)).toBe('123.5')
+    expect(parse('\u06f1\u06f2\u06f3\u066b\u06f5', arabic)).toBe('123.5')
+    // pasted into a field with the default marks
+    expect(parse('\u0661\u066c\u0662\u0663\u0664\u066b\u0665', { decimals: 2 })).toBe('1234.5')
+  })
+
+  it('works through the locale option', () => {
+    const o = { decimals: 2, locale: 'ar-EG' }
+    expect(parse('1.5', o)).toBe('1.5')
+    expect(parse(format('1234567.5', o), o)).toBe('1234567.5')
+  })
+
+  it('does not widen the decimal mark for other locales', () => {
+    expect(parse('1.234,5', { decimals: 2, locale: 'de-DE' })).toBe('1234.5')
+  })
+})
+
+describe('separator and decimal mark never share a character', () => {
+  it('the side left at its default yields', () => {
+    const point = { decimals: 2, decimalPoint: ',' }
+    expect(format('1234.5', point)).toBe('1.234,5')
+    expect(parse(format('1234.5', point), point)).toBe('1234.5')
+    expect(format('1234.5', { decimals: 2, separator: '.' })).toBe('1.234,5')
+  })
+})
+
 describe('locale — opt-in separator derivation via Intl', () => {
   it('derives separators from a BCP 47 tag', () => {
     expect(localeSeparators('de-DE')).toEqual({
@@ -207,6 +244,13 @@ describe('locale — opt-in separator derivation via Intl', () => {
 })
 
 describe('finalize — settle transient states', () => {
+  it('drops the sign of a negative zero', () => {
+    expect(finalize('-0')).toBe('0')
+    expect(finalize('-0.00')).toBe('0.00')
+    expect(finalize('-0.')).toBe('0')
+    expect(finalize('-0.01')).toBe('-0.01')
+  })
+
   it('drops a trailing decimal mark and a lone minus', () => {
     expect(finalize('1234.')).toBe('1234')
     expect(finalize('-')).toBe('')
@@ -225,6 +269,10 @@ describe('clamp — min/max on settled values', () => {
 
   it('accepts string bounds and decimal values', () => {
     expect(clamp('99.99', { decimals: 2, max: '50.5' })).toBe('50.5')
+  })
+
+  it('returns huge bounds in plain digits, not as an exponent', () => {
+    expect(clamp('9'.repeat(30), { max: '1' + '0'.repeat(22) })).toBe('1' + '0'.repeat(22))
   })
 
   it('passes transient and empty states through untouched', () => {

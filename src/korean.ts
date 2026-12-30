@@ -33,25 +33,60 @@ const HANGUL_DIGIT: Record<string, string> = {
 /** Chars that mark a value as Korean-shorthand entry (used by the DOM layer). */
 export const KOREAN_NUMBER_CHARS = /[만억조경천백십영공일이삼사오육칠팔구]/
 
+/**
+ * A non-negative decimal as its digit strings, [integer, fraction]. Amounts
+ * are added and scaled digit by digit, because floating point is not exact
+ * here: 1.15 * 10 ** 8 is 114999999.99999999.
+ */
+type Decimal = [int: string, frac: string]
+
+const ZERO: Decimal = ['', '']
+const ONE: Decimal = ['1', '']
+
+/** Leading decimal number of a digits-and-points run: "1.5.2" → 1.5. */
+function readDecimal(digits: string): Decimal {
+  const [int = '', frac = ''] = digits.split('.')
+  return [int, frac]
+}
+
+/** Multiply by 10^n: move the decimal point n places to the right. */
+function shift([int, frac]: Decimal, n: number): Decimal {
+  const padded = frac.padEnd(n, '0')
+  return [int + padded.slice(0, n), padded.slice(n)]
+}
+
+function add(a: Decimal, b: Decimal): Decimal {
+  const places = Math.max(a[1].length, b[1].length)
+  const width = Math.max(a[0].length, b[0].length) + places
+  const x = (a[0] + a[1].padEnd(places, '0')).padStart(width, '0')
+  const y = (b[0] + b[1].padEnd(places, '0')).padStart(width, '0')
+  let out = ''
+  let carry = 0
+  for (let i = width - 1; i >= 0; i--) {
+    const sum = x.charCodeAt(i) + y.charCodeAt(i) - 96 + carry // 96 = two '0's
+    out = String(sum % 10) + out
+    carry = sum > 9 ? 1 : 0
+  }
+  if (carry) out = '1' + out
+  const point = out.length - places
+  return [out.slice(0, point), out.slice(point)]
+}
+
 /** Digits + optional small units within one 만-group: "3십5" → 35, "5천" → 5000. */
-function parseSmallUnits(group: string): number {
-  let result = 0
+function parseSmallUnits(group: string): Decimal {
+  let result = ZERO
   let digits = ''
   for (const ch of group) {
     if ((ch >= '0' && ch <= '9') || ch === '.') {
       digits += ch
     } else if (ch in SMALL) {
-      const n = digits === '' ? 1 : parseFloat(digits)
-      if (!Number.isNaN(n)) result += n * 10 ** (SMALL[ch] as number)
+      const n = digits === '' ? ONE : readDecimal(digits)
+      result = add(result, shift(n, SMALL[ch] as number))
       digits = ''
     }
     // anything else is noise — dropped, same policy as parse()
   }
-  if (digits !== '') {
-    const n = parseFloat(digits)
-    if (!Number.isNaN(n)) result += n
-  }
-  return result
+  return add(result, readDecimal(digits))
 }
 
 /**
@@ -182,31 +217,34 @@ export function toKorean(canonical: string, opts?: ToKoreanOptions): string {
  * segments (만/억/조/경, sub-units 천/백/십, full Hangul digits 일이삼…),
  * then optional trailing plain digits. Commas, spaces, and "원" are noise.
  * A bare unit means 1 ("만" → 10000). Plain numbers pass through
- * ("12,345" → "12345"). Computed with Number arithmetic — exact through the
- * money range (안전 한도 ~9,000조); returns '' for empty/unparseable input.
+ * ("12,345" → "12345"). Computed on decimal digit strings, so the result is
+ * exact at any size ("1.15억" → "115000000"); returns '' for empty input.
  */
 export function fromKorean(text: string): string {
   let s = text
     .replace(/[０-９]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xff10 + 48))
+    .replace(/．/g, '.')
     .replace(/[\s,，원]/g, '')
     .replace(/[영공일이삼사오육칠팔구]/g, (ch) => HANGUL_DIGIT[ch] as string)
   const neg = /^[-−－﹣]/.test(s)
   if (neg) s = s.slice(1)
   if (s === '') return ''
 
-  let total = 0
+  let total = ZERO
   let group = ''
   for (const ch of s) {
     if (ch in BIG) {
-      total += (group === '' ? 1 : parseSmallUnits(group)) * 10 ** (BIG[ch] as number)
+      const n = group === '' ? ONE : parseSmallUnits(group)
+      total = add(total, shift(n, BIG[ch] as number))
       group = ''
     } else {
       group += ch
     }
   }
-  if (group !== '') total += parseSmallUnits(group)
+  if (group !== '') total = add(total, parseSmallUnits(group))
 
-  if (!Number.isFinite(total)) return ''
-  if (total === 0) return '0'
-  return (neg ? '-' : '') + String(total)
+  const int = total[0].replace(/^0+/, '')
+  const frac = total[1].replace(/0+$/, '')
+  if (int === '' && frac === '') return '0'
+  return (neg ? '-' : '') + (int || '0') + (frac && '.' + frac)
 }
