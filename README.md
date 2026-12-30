@@ -89,7 +89,7 @@ it does nothing:
 | `data-numkey` | **the switch** — binds the input; the value is the max decimal places (empty = integer) |
 | `data-numkey-negative` | allow a leading minus |
 | `data-numkey-align="left"` | opt out of automatic right alignment |
-| `data-numkey-group="4"` | group size (default 3); `"3,2"` for Indian lakh — see below |
+| `data-numkey-group="4"` | group size (default 3); `"3,2"` for Indian lakh, `"0"` for none — see below |
 | `data-numkey-separator=" "` | group separator (default `,`) |
 | `data-numkey-point=","` | decimal mark shown in the field (default `.`) |
 | `data-numkey-locale` | derive separators from a locale — see below |
@@ -123,6 +123,11 @@ always `"1234567.89"` — `numkey.getValue(el)` returns the same string in all
 three cases. Since a plain form POST submits the *display* value, a form
 using locales should post through `data-numkey-name` (below) or normalize
 server-side.
+
+Digits are always **drawn** as ASCII, also in Arabic and Persian locales. For
+**input**, Arabic-Indic (`١٢٣`) and Persian (`۱۲۳`) digits and the Arabic decimal
+mark (`٫`) are understood in every field. A field that displays `٫`
+(`ar-EG`, `fa-IR`) accepts `.` as the decimal mark too.
 
 ### Indian lakh/crore grouping
 
@@ -214,7 +219,9 @@ fromKorean('삼십오만')  // "350000"
 ```
 
 `getValue` and the `data-numkey-name` hidden sync (below) see the parsed
-value even while the draft is still on screen.
+value even while the draft is still on screen. The converted value obeys the
+field's own limits: without `data-numkey-negative`, `-3만` becomes `30,000`,
+the same as typing `-30000`.
 
 ### Posting the canonical value (`data-numkey-name`)
 
@@ -230,7 +237,9 @@ input that always carries the settled canonical value instead:
 ```
 
 The hidden value is kept settled even mid-typing (`1,234.` posts `1234`), so
-whatever moment the form submits, the server sees a clean number.
+whatever moment the form submits, the server sees a clean number. It also
+follows `numkey.setValue(el, …)` and `form.reset()`. Assigning `el.value`
+directly fires no event, so use `setValue` for programmatic updates.
 
 > Use `type="text"` inputs. numkey sets `inputmode` so mobile keyboards show
 > the numeric keypad; `type="number"` has no caret API and fights formatting.
@@ -346,8 +355,8 @@ const [amount, setAmount] = createSignal('') // canonical
 |---|---|
 | `bind(el, opts?)` | attach live formatting; returns an unbind function |
 | `observe(root?)` | bind all `[data-numkey]` now and as they appear |
-| `getValue(el, opts?)` | canonical value of a bound input |
-| `setValue(el, canonical, opts?)` | write a canonical value as the formatted display |
+| `getValue(el, opts?)` | canonical value of a bound input; `opts` defaults to the options it was bound with |
+| `setValue(el, canonical, opts?)` | write a canonical value as the formatted display, and refresh the hidden input and Korean reading of a bound field; cuts fraction digits beyond `decimals`; fires no event |
 | `applyToInput(el, opts?)` | one caret-preserving reformat (building block) |
 | `createRefBinder(opts?)` | ref-callback factory for any framework |
 
@@ -364,6 +373,8 @@ const [amount, setAmount] = createSignal('') // canonical
 
 - European formats work via options: `{ separator: '.', decimalPoint: ',' }`
   displays `1.234.567,89` while the canonical value stays `"1234567.89"`.
+  Give only one of the two and the other moves out of its way:
+  `{ decimalPoint: ',' }` alone groups with `.`.
 - Accounting negatives paste correctly: `(1,234)` — what Excel and most ERP
   exports produce — reads as `-1234` on a `negative` field (currency signs
   may sit outside the parens). Parentheses that don't enclose digits, like

@@ -87,7 +87,7 @@ numkey는 그 인풋을 한 번에 끝냅니다:
 | `data-numkey` | **스위치** — 인풋을 바인딩; 값은 최대 소수 자릿수 (빈 값 = 정수) |
 | `data-numkey-negative` | 앞자리 마이너스 허용 |
 | `data-numkey-align="left"` | 자동 오른쪽 정렬 옵트아웃 |
-| `data-numkey-group="4"` | 그룹 크기 (기본 3, 만 단위는 4); 인도식 lakh는 `"3,2"` — 아래 참조 |
+| `data-numkey-group="4"` | 그룹 크기 (기본 3, 만 단위는 4); 인도식 lakh는 `"3,2"`, 구분 없음은 `"0"` — 아래 참조 |
 | `data-numkey-separator=" "` | 그룹 구분자 (기본 `,`) |
 | `data-numkey-point=","` | 필드에 표시되는 소수점 (기본 `.`) |
 | `data-numkey-locale` | 로케일에서 구분자 유도 — 아래 참조 |
@@ -120,6 +120,10 @@ numkey는 그 인풋을 한 번에 끝냅니다:
 `"1234567.89"` — 세 경우 모두 `numkey.getValue(el)`이 같은 문자열을
 돌려줍니다. 일반 폼 POST는 *표시 값*을 전송하므로, 로케일을 쓰는 폼은
 `data-numkey-name`(아래)으로 전송하거나 서버에서 정규화하세요.
+
+아랍어와 페르시아어 로케일에서도 숫자는 항상 ASCII로 **표시**합니다. **입력**은
+모든 필드에서 아랍 숫자(`١٢٣`), 페르시아 숫자(`۱۲۳`), 아랍어 소수점(`٫`)을
+읽습니다. `٫`를 표시하는 필드(`ar-EG`, `fa-IR`)는 `.`도 소수점으로 받습니다.
 
 ### 인도식 lakh/crore 그룹핑
 
@@ -210,7 +214,9 @@ fromKorean('삼십오만')  // "350000"
 ```
 
 `getValue`와 `data-numkey-name` hidden 동기화(아래)는 초안이 화면에 있는
-동안에도 파싱된 값을 봅니다.
+동안에도 파싱된 값을 봅니다. 변환된 값에도 필드의 제한이 그대로 적용됩니다.
+`data-numkey-negative`가 없으면 `-3만`은 `-30000`을 입력했을 때와 똑같이
+`30,000`이 됩니다.
 
 ### 정식 값으로 전송하기 (`data-numkey-name`)
 
@@ -227,6 +233,8 @@ fromKorean('삼십오만')  // "350000"
 
 hidden 값은 입력 중간 상태에서도 정리된 상태를 유지하므로 (`1,234.`는
 `1234`로 전송), 어느 순간 제출되든 서버는 깨끗한 숫자를 받습니다.
+`numkey.setValue(el, …)`와 `form.reset()`도 따라갑니다. `el.value`에 직접
+대입하면 이벤트가 발생하지 않으므로, 코드로 값을 바꿀 때는 `setValue`를 쓰세요.
 
 > `type="text"` 인풋을 쓰세요. numkey가 `inputmode`를 설정해 모바일에서 숫자
 > 키패드가 뜹니다. `type="number"`는 커서 API가 없어 포맷팅과 충돌합니다.
@@ -342,8 +350,8 @@ const [amount, setAmount] = createSignal('') // 정식 값
 |---|---|
 | `bind(el, opts?)` | 실시간 포맷팅 연결; 해제 함수 반환 |
 | `observe(root?)` | 현재/미래의 모든 `[data-numkey]` 바인딩 |
-| `getValue(el, opts?)` | 바인딩된 인풋의 정식 값 |
-| `setValue(el, canonical, opts?)` | 정식 값을 포맷된 표시 값으로 기록 |
+| `getValue(el, opts?)` | 바인딩된 인풋의 정식 값. `opts`를 생략하면 바인딩할 때 준 옵션을 사용 |
+| `setValue(el, canonical, opts?)` | 정식 값을 포맷된 표시 값으로 기록하고, 바인딩된 필드의 hidden 인풋과 한글 병기도 갱신. `decimals`를 넘는 소수 자리는 버림. 이벤트는 발생하지 않음 |
 | `applyToInput(el, opts?)` | 커서 보존 1회 재포맷 (빌딩 블록) |
 | `createRefBinder(opts?)` | 어떤 프레임워크에서든 쓰는 ref 콜백 팩토리 |
 
@@ -360,6 +368,8 @@ const [amount, setAmount] = createSignal('') // 정식 값
 
 - 유럽식 포맷도 옵션으로 지원: `{ separator: '.', decimalPoint: ',' }`이면
   `1.234.567,89`로 표시되고 정식 값은 `"1234567.89"`로 유지됩니다.
+  둘 중 하나만 주면 나머지가 겹치지 않게 바뀝니다. `{ decimalPoint: ',' }`만
+  주면 그룹 구분자는 `.`입니다.
 - 회계식 음수도 그대로 붙여넣어집니다: 엑셀·ERP가 내보내는 `(1,234)`가
   `negative` 필드에서 `-1234`로 읽힙니다 (통화 기호는 괄호 밖에 있어도
   됩니다). `(주)한국 1234`처럼 숫자를 감싸지 않은 괄호는 건드리지 않고,

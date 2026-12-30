@@ -24,6 +24,16 @@ function feed(el: HTMLInputElement, value: string, caret?: number): void {
   el.dispatchEvent(new Event('input', { bubbles: true }))
 }
 
+/** Type char by char at the caret, the way a browser inserts keystrokes. */
+function type(el: HTMLInputElement, text: string): void {
+  for (const ch of text) {
+    const at = el.selectionStart ?? el.value.length
+    feed(el, el.value.slice(0, at) + ch + el.value.slice(at), at + 1)
+  }
+}
+
+const blur = (el: HTMLInputElement): boolean => el.dispatchEvent(new Event('blur'))
+
 afterEach(() => {
   document.body.innerHTML = ''
 })
@@ -66,6 +76,51 @@ describe('applyToInput — caret-preserving reformat', () => {
     applyToInput(el)
     expect(el.value).toBe('1,234')
     expect(el.selectionStart).toBe(1) // "1|,234"
+  })
+})
+
+describe('caret when the reformat adds or drops characters', () => {
+  it('typing the decimal mark first keeps the caret behind it', () => {
+    const el = makeInput({ 'data-numkey': '2', 'data-numkey-negative': '' })
+    bind(el)
+    type(el, '.')
+    expect(el.value).toBe('0.')
+    expect(el.selectionStart).toBe(2)
+    type(el, '50')
+    expect(el.value).toBe('0.50')
+
+    feed(el, '')
+    type(el, '-.5')
+    expect(el.value).toBe('-0.5')
+  })
+
+  it('replacing the only integer digit keeps the fraction in place', () => {
+    const el = makeInput({ 'data-numkey': '2', 'data-numkey-negative': '' })
+    bind(el)
+    feed(el, '.50', 0) // Backspace after the 1 of 1.50
+    expect(el.value).toBe('0.50')
+    type(el, '2')
+    expect(el.value).toBe('2.50')
+
+    feed(el, '-.50', 1)
+    type(el, '2')
+    expect(el.value).toBe('-2.50')
+  })
+
+  it('a zero typed in front of a number leaves the caret in front', () => {
+    const el = makeInput({ 'data-numkey': '' })
+    bind(el)
+    feed(el, '01,000', 1)
+    expect(el.value).toBe('1,000')
+    expect(el.selectionStart).toBe(0)
+  })
+
+  it('counts the minus an accounting negative turns into', () => {
+    const el = makeInput({ 'data-numkey': '', 'data-numkey-negative': '' })
+    bind(el)
+    feed(el, '(1234)')
+    expect(el.value).toBe('-1,234')
+    expect(el.selectionStart).toBe(6)
   })
 })
 
@@ -159,6 +214,62 @@ describe('getValue / setValue — canonical read/write', () => {
     expect(el.value).toBe('1.234.567,89')
     expect(getValue(el)).toBe('1234567.89')
   })
+
+  it('setValue refreshes the hidden canonical input and the Korean reading', () => {
+    const el = makeInput({
+      'data-numkey': '',
+      'data-numkey-name': 'amount',
+      'data-numkey-korean': ''
+    })
+    bind(el)
+    feed(el, '1500000')
+    const hidden = document.querySelector<HTMLInputElement>('input[name=amount]')!
+    const reading = document.querySelector('.numkey-korean')!
+    expect(hidden.value).toBe('1500000')
+
+    setValue(el, '50000')
+    expect(el.value).toBe('50,000')
+    expect(hidden.value).toBe('50000')
+    expect(reading.textContent).toBe('5만')
+
+    setValue(el, '')
+    expect(hidden.value).toBe('')
+    expect(reading.textContent).toBe('')
+  })
+
+  it('setValue cuts fraction digits the field does not allow', () => {
+    const el = makeInput({ 'data-numkey': '', 'data-numkey-name': 'amount' })
+    bind(el)
+    setValue(el, '5000.00') // a DECIMAL column on an integer field
+    expect(el.value).toBe('5,000')
+    expect(getValue(el)).toBe('5000')
+    expect((el.nextElementSibling as HTMLInputElement).value).toBe('5000')
+  })
+
+  it('use the options given to bind when none are passed', () => {
+    const el = makeInput({ 'data-numkey-name': 'amount' })
+    bind(el, { decimals: 2, separator: '.', decimalPoint: ',' })
+    setValue(el, '1234.56')
+    expect(el.value).toBe('1.234,56')
+    expect(getValue(el)).toBe('1234.56')
+    expect((el.nextElementSibling as HTMLInputElement).value).toBe('1234.56')
+  })
+
+  it('form.reset() re-settles the field and the hidden input', async () => {
+    const form = document.createElement('form')
+    form.innerHTML = '<input data-numkey data-numkey-name="amount" value="1000">'
+    document.body.appendChild(form)
+    const el = form.querySelector('input')!
+    bind(el)
+    const hidden = form.querySelector<HTMLInputElement>('input[name=amount]')!
+    feed(el, '2500')
+    expect(hidden.value).toBe('2500')
+
+    form.reset()
+    await new Promise((r) => setTimeout(r, 0))
+    expect(el.value).toBe('1,000')
+    expect(hidden.value).toBe('1000')
+  })
 })
 
 describe('data-numkey-locale — opt-in locale formatting', () => {
@@ -192,6 +303,13 @@ describe('data-numkey-group — uniform and non-uniform grouping', () => {
     expect(el.value).toBe('12,34,56,789')
     feed(el, '100000')
     expect(el.value).toBe('1,00,000')
+  })
+
+  it('0 turns grouping off', () => {
+    const el = makeInput({ 'data-numkey': '', 'data-numkey-group': '0' })
+    bind(el)
+    feed(el, '1234567')
+    expect(el.value).toBe('1234567')
   })
 
   it('tolerates spacing and falls back on garbage', () => {
@@ -339,6 +457,44 @@ describe('data-numkey-korean-entry — shorthand entry', () => {
     expect(el.value).toBe('1.5') // protected while it could still become 1.5억
     el.dispatchEvent(new Event('blur'))
     expect(el.value).toBe('1') // integer field: fraction truncated, not "15"
+  })
+})
+
+describe('data-numkey-korean-entry — field limits on the converted value', () => {
+  it('decimal shorthand settles to the exact amount', () => {
+    const el = makeInput({
+      'data-numkey': '',
+      'data-numkey-korean-entry': '',
+      'data-numkey-name': 'amount'
+    })
+    bind(el)
+    feed(el, '1.15억')
+    expect((el.nextElementSibling as HTMLInputElement).value).toBe('115000000')
+    blur(el)
+    expect(el.value).toBe('115,000,000')
+  })
+
+  it('drops the minus on a positive-only field, keeps it with negative', () => {
+    const attrs = {
+      'data-numkey': '',
+      'data-numkey-korean-entry': '',
+      'data-numkey-name': 'amount'
+    }
+    const positive = makeInput(attrs)
+    bind(positive)
+    const hidden = positive.nextElementSibling as HTMLInputElement
+    feed(positive, '-3만')
+    expect(getValue(positive)).toBe('30000')
+    expect(hidden.value).toBe('30000')
+    blur(positive)
+    expect(positive.value).toBe('30,000')
+    expect(hidden.value).toBe('30000')
+
+    const signed = makeInput({ ...attrs, 'data-numkey-negative': '' })
+    bind(signed)
+    feed(signed, '-3만')
+    blur(signed)
+    expect(signed.value).toBe('-30,000')
   })
 })
 

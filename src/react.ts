@@ -29,15 +29,18 @@ import {
   type Ref
 } from 'react'
 import {
-  caretIndex,
   clamp,
-  countSignificant,
   finalize,
   format,
   parse,
   type NumkeyOptions
 } from './core'
-import { adjustDeleteCaret, applyToInput, createRefBinder } from './dom'
+import {
+  adjustDeleteCaret,
+  applyToInput,
+  caretAfterReformat,
+  createRefBinder
+} from './dom'
 
 export function useNumkey(
   opts?: NumkeyOptions
@@ -128,11 +131,7 @@ export const NumkeyInput = forwardRef(function NumkeyInput(
         const caret = el.selectionStart
         setValueNative(el, next)
         if (caret !== null) {
-          const pos = caretIndex(
-            next,
-            countSignificant(raw.slice(0, caret), opts),
-            opts
-          )
+          const pos = caretAfterReformat(raw, caret, next, opts)
           el.setSelectionRange(pos, pos)
         }
         // re-fire so controlled state picks up the formatted value
